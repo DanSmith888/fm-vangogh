@@ -26,11 +26,14 @@ enum Cmd {
     Info { file: PathBuf },
     /// Show compute capabilities: CPU threads and visible GPU adapters
     Devices,
-    /// Decrypt with a known password
+    /// Decrypt with a known password or raw AES-256 key
     Decrypt {
         file: PathBuf,
-        #[arg(short, long)]
-        password: String,
+        #[arg(short, long, required_unless_present = "key")]
+        password: Option<String>,
+        /// Raw AES-256 key as 64 hex chars (skips PBKDF2 derivation)
+        #[arg(long, conflicts_with = "password")]
+        key: Option<String>,
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
@@ -94,15 +97,27 @@ fn main() -> anyhow::Result<()> {
             println!("salt     : {}", hex(&ear::read_salt(&data)));
             println!("hint     : {}", if hint.is_empty() { "(none found)".into() } else { hint });
         }
-        Cmd::Decrypt { file, password, out } => {
-            match ear::decrypt_file(&file, &password, out.as_deref(), true) {
-                Ok((written, key)) => {
-                    println!("decrypted -> {}", written.display());
-                    println!("key = {}", hex(&key));
+        Cmd::Decrypt { file, password, key, out } => {
+            if let Some(hex_key) = key {
+                let raw = parse_hex_key(&hex_key)?;
+                match ear::decrypt_file_with_key(&file, &raw, out.as_deref(), true) {
+                    Ok(written) => println!("decrypted -> {}", written.display()),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
                 }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
+            } else {
+                let pw = password.expect("clap ensures --password or --key");
+                match ear::decrypt_file(&file, &pw, out.as_deref(), true) {
+                    Ok((written, key)) => {
+                        println!("decrypted -> {}", written.display());
+                        println!("key = {}", hex(&key));
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
                 }
             }
         }
@@ -232,6 +247,28 @@ fn charset_len(name: &str) -> usize {
         "alnum" => 36,
         "all" => 75,
         literal => literal.chars().count(),
+    }
+}
+
+fn parse_hex_key(s: &str) -> anyhow::Result<[u8; 32]> {
+    if s.len() != 64 {
+        anyhow::bail!("--key must be exactly 64 hex chars (32 bytes), got {}", s.len());
+    }
+    let mut key = [0u8; 32];
+    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
+        let hi = hex_digit(chunk[0])?;
+        let lo = hex_digit(chunk[1])?;
+        key[i] = (hi << 4) | lo;
+    }
+    Ok(key)
+}
+
+fn hex_digit(b: u8) -> anyhow::Result<u8> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => anyhow::bail!("invalid hex digit: {:?}", b as char),
     }
 }
 

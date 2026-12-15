@@ -68,8 +68,39 @@ fn decrypt_roundtrip_and_wrong_pw() {
     let src = root().join("tests/fixtures/ear_password.fmp12");
     let (written, key) = ear::decrypt_file(&src, "password", Some(&dir.join("out.fmp12")), true).unwrap();
     assert_eq!(hex(&key), PW_KEY);
-    assert_eq!(&std::fs::read(&written).unwrap()[0x0f..0x14], b"HBAM7");
+    let out_data = std::fs::read(&written).unwrap();
+    assert_eq!(&out_data[0x0f..0x14], b"HBAM7");
+    // EAR tag zeroed
+    assert_eq!(&out_data[0x30..0x32], &[0, 0]);
+    // Salt region zeroed
+    assert!(out_data[0xFA..0x150].iter().all(|&b| b == 0));
+    // Data sector trailers zeroed (check sector 1)
+    assert!(out_data[ear::SECTOR + ear::BODY..ear::SECTOR * 2].iter().all(|&b| b == 0));
     assert!(ear::decrypt_file(&src, "wrong", Some(&dir.join("bad.fmp12")), true).is_err());
+    assert!(!dir.join("bad.fmp12").exists());
+}
+
+#[test]
+fn decrypt_with_raw_key() {
+    let dir = tempdir();
+    let src = root().join("tests/fixtures/ear_password.fmp12");
+    let key = ear::derive_key("password", &ear::read_salt(&fx("ear_password.fmp12")));
+    let written = ear::decrypt_file_with_key(&src, &key, Some(&dir.join("key_out.fmp12")), true).unwrap();
+    let pw_data = std::fs::read(dir.join("out.fmp12")).unwrap_or_default();
+    let key_data = std::fs::read(&written).unwrap();
+    assert_eq!(&key_data[0x0f..0x14], b"HBAM7");
+    // If password-mode output exists, key-mode should match byte-for-byte
+    if !pw_data.is_empty() {
+        assert_eq!(pw_data, key_data, "key-mode output differs from password-mode");
+    }
+}
+
+#[test]
+fn decrypt_with_wrong_key() {
+    let dir = tempdir();
+    let src = root().join("tests/fixtures/ear_password.fmp12");
+    let bad_key = [0xFFu8; 32];
+    assert!(ear::decrypt_file_with_key(&src, &bad_key, Some(&dir.join("bad.fmp12")), true).is_err());
     assert!(!dir.join("bad.fmp12").exists());
 }
 

@@ -40,9 +40,6 @@ impl Gpu {
             apply_limit_buckets: false,
         }))
         .map_err(|e| anyhow!("no GPU adapter: {e}"))?;
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-            return Err(anyhow!("no hardware GPU (only a software adapter); use the CPU engine"));
-        }
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("vangogh"),
@@ -224,9 +221,6 @@ pub fn header_engine() -> Option<(String, String)> {
     }))
     .ok()?;
     let i = adapter.get_info();
-    if i.device_type == wgpu::DeviceType::Cpu {
-        return None;
-    }
     let engine = format!("{:?}: {}", i.backend, i.name);
     let driver = format!("{} {}", i.driver, i.driver_info).trim().to_string();
     Some((engine, driver))

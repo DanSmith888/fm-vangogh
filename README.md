@@ -22,18 +22,8 @@ does the same offline recovery FileMaker's own tools do, given the password.
 ## Install
 
 Download the binary for your platform from the latest release (built for
-linux x86_64/arm64, macOS arm64, and windows x86_64), then put it on your
+linux x86_64/arm64, macOS arm64/x86_64, and windows x86_64), then put it on your
 PATH. It is a single self-contained file: no runtime to install.
-
-On macOS the binary is unsigned, so the first run is blocked by Gatekeeper. After extracting, make it executable and clear the quarantine flag, then run it:
-
-    chmod +x fm-vangogh && xattr -dr com.apple.quarantine fm-vangogh
-
-(Or right-click the binary and choose Open, or allow it under Privacy & Security.)
-Installing via `cargo install` or Homebrew avoids this, as those are not quarantined.
-
-On Windows, use Windows Terminal or PowerShell for the styled output; the legacy
-Command Prompt (cmd.exe) may not render the colours and boxes.
 
 Or build from source (needs the Rust toolchain):
 
@@ -48,6 +38,7 @@ Or build from source (needs the Rust toolchain):
 | `fm-vangogh info <file>` | Is it EAR-encrypted? Show salt, sectors, and the cleartext hint. |
 | `fm-vangogh devices` | Show CPU threads and visible GPU adapters (so you know what `--gpu` will use). |
 | `fm-vangogh decrypt <file> -p <pw> [-o <out>]` | Decrypt with a known password. |
+| `fm-vangogh decrypt <file> --key <hex> [-o <out>]` | Decrypt with a raw AES-256 key (64 hex chars). |
 | `fm-vangogh crack <file> [options]` | Search for the password. On a TTY: a styled live panel (header, rate/ETA, result box); piped output stays plain. |
 
 ## `crack` options
@@ -70,6 +61,7 @@ The built-in wordlist (no `-w`) is 265 common passwords, `dragon` among them. Wi
 
     fm-vangogh info secret.fmp12
     fm-vangogh decrypt secret.fmp12 -p 'hunter2' -o plain.fmp12
+    fm-vangogh decrypt secret.fmp12 --key 0a1b2c...64hexchars... -o plain.fmp12
 
     fm-vangogh crack secret.fmp12                               # built-in list, CPU
     fm-vangogh crack secret.fmp12 --mods --gpu                  # + mutations, on the GPU
@@ -93,6 +85,11 @@ confirmed by decrypting a sector: a wrong key gives near-random bytes, a correct
 structured data with FileMaker's version string. Details in `docs/EAR.md`; GPU design
 in `docs/GPU.md`.
 
+## Decrypt output
+
+Decrypted files are standard unencrypted `.fmp12` files that open directly in
+FileMaker Pro. The EAR header metadata, per-sector encryption, and HBAM capacity
+fields are all properly converted.
 
 ## License
 

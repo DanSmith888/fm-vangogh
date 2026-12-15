@@ -1,23 +1,27 @@
 name: ci
 
-# Build/test on pull requests and manual runs only. Release binaries are built
-# on version tags (see release.yml), not on every push.
 on:
+  push:
   pull_request:
-  workflow_dispatch:
 
 jobs:
-  test:
-    name: ${{ matrix.os }}
+  build-test:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - { name: linux-x86_64,  os: ubuntu-latest }
+          - { name: linux-arm64,   os: ubuntu-24.04-arm }
+          - { name: macos-arm64,   os: macos-latest }
+          - { name: macos-x86_64,  os: macos-13 }
+          - { name: windows-x86_64, os: windows-latest }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --verbose
-      - name: Test (GPU tests skip without an adapter on CI)
+      - name: Build
+        run: cargo build --release --verbose
+      - name: Test (full modifier matrix; GPU tests skip without an adapter)
         run: cargo test --release --verbose

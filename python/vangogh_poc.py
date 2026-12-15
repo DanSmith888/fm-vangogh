@@ -8,6 +8,7 @@ aes.py). Not optimised; the Rust version is the fast, GPU-capable one.
 
     python3 vangogh_poc.py info    <file.fmp12>
     python3 vangogh_poc.py decrypt <file.fmp12> <password> [out.fmp12]
+    python3 vangogh_poc.py decrypt <file.fmp12> --key <hex> [out.fmp12]
     python3 vangogh_poc.py crack   <file.fmp12> <wordlist.txt>
 """
 
@@ -80,9 +81,16 @@ def decrypt(data, key):
             h = bytearray(sec)
             if h[0x0F:0x14] == b"HBAMe":
                 h[0x13] = ord("7")
+            h[0x30:0x32] = b"\x00" * 2
+            h[0xFA:0x150] = b"\x00" * 86
             out += h
         else:
-            out += aes.cbc_decrypt(sec[0:BODY], key, sec[BODY:BODY + 16]) + sec[BODY:SECTOR]
+            pt = bytearray(aes.cbc_decrypt(sec[0:BODY], key, sec[BODY:BODY + 16]))
+            cap = (pt[14] << 8) | pt[15]
+            cap += 32
+            pt[14] = (cap >> 8) & 0xFF
+            pt[15] = cap & 0xFF
+            out += pt + b"\x00" * 32
     return bytes(out)
 
 
@@ -99,11 +107,19 @@ def main(argv):
         print("hint     :", read_hint(data) or "(none)")
         return 0
     if cmd == "decrypt":
-        pw = argv[2]
-        if not check_password(data, salt, pw):
-            print("wrong password"); return 1
-        out = argv[3] if len(argv) > 3 else path + "_DECRYPTED.fmp12"
-        open(out, "wb").write(decrypt(data, derive_key(pw, salt)))
+        if argv[2] == "--key":
+            key = bytes.fromhex(argv[3])
+            if not looks_right(data, key):
+                print("key does not decrypt this file"); return 1
+            rest = argv[4:]
+        else:
+            pw = argv[2]
+            if not check_password(data, salt, pw):
+                print("wrong password"); return 1
+            key = derive_key(pw, salt)
+            rest = argv[3:]
+        out = rest[0] if rest else path + "_DECRYPTED.fmp12"
+        open(out, "wb").write(decrypt(data, key))
         print("decrypted ->", out); return 0
     if cmd == "crack":
         for line in open(argv[2], "r", encoding="utf-8", errors="ignore"):

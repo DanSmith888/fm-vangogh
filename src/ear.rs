@@ -2,9 +2,10 @@
 //!
 //! Protocol (see docs/EAR.md): magic "HBAMe" at 0x0F (plain is "HBAM7"); 4096-byte
 //! sectors; sector 0 is plaintext and holds the salt at offset 0xFA. The AES-256 key
-//! is PBKDF2-HMAC-SHA1(password UTF-16LE, salt, 18000). Each body sector s>=1 is
-//! AES-256-CBC(ct=[0:4064], iv=[4064:4080]); the trailer [4080:4096] is an unreversed
-//! MAC. EAR stores no password verifier, so a guess is confirmed by decrypting a
+//! is PBKDF2-HMAC-SHA1(password UTF-16LE, salt, 18000, dklen=74); bytes [0:32] are
+//! the AES key, [37:69] the HMAC-SHA256 key. Each body sector s>=1 is
+//! AES-256-CBC(ct=[0:4064], iv=[4064:4080]); the trailer [4080:4096] is
+//! HMAC-SHA256(hmac_key, sector[0:4080])[:16]. A guess is confirmed by decrypting a
 //! sector and recognising structured plaintext.
 
 use std::fs;
@@ -167,6 +168,47 @@ pub fn new_path(out: &Path) -> PathBuf {
     }
 }
 
+fn decrypt_to_buf(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for s in 0..(data.len() / SECTOR) {
+        let sec = &data[s * SECTOR..(s + 1) * SECTOR];
+        if s == 0 {
+            let mut h = sec.to_vec();
+            // Flip magic HBAMe -> HBAM7
+            if &h[0x0F..0x14] == b"HBAMe" {
+                h[0x13] = b'7';
+            }
+            // Zero EAR tag
+            h[0x30] = 0;
+            h[0x31] = 0;
+            // Zero salt, key verification hash, and timestamp
+            for b in &mut h[0xFA..0x150] {
+                *b = 0;
+            }
+            out.extend_from_slice(&h);
+        } else {
+            let mut pt = cbc_decrypt(&sec[..BODY], key, &sec[BODY..BODY + 16]);
+            // Add 32 to uint16 BE payload capacity at bytes 14-15
+            let cap = u16::from_be_bytes([pt[14], pt[15]]);
+            let new_cap = cap.saturating_add(32);
+            pt[14] = (new_cap >> 8) as u8;
+            pt[15] = new_cap as u8;
+            out.extend_from_slice(&pt);
+            // Zero the 32-byte IV+MAC trailer
+            out.extend_from_slice(&[0u8; 32]);
+        }
+    }
+    out
+}
+
+fn default_out_path(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "fmp12".into());
+    let mut p = path.to_path_buf();
+    p.set_file_name(format!("{stem}_DECRYPTED.{ext}"));
+    p
+}
+
 pub fn decrypt_file(
     path: &Path,
     password: &str,
@@ -189,30 +231,34 @@ pub fn decrypt_file(
         .into());
     }
 
-    let mut out_buf = Vec::with_capacity(data.len());
-    for s in 0..(data.len() / SECTOR) {
-        let sec = &data[s * SECTOR..(s + 1) * SECTOR];
-        if s == 0 {
-            let mut h = sec.to_vec();
-            if &h[0x0F..0x14] == b"HBAMe" {
-                h[0x13] = b'7';
-            }
-            out_buf.extend_from_slice(&h);
-        } else {
-            let pt = cbc_decrypt(&sec[..BODY], &key, &sec[BODY..BODY + 16]);
-            out_buf.extend_from_slice(&pt);
-            out_buf.extend_from_slice(&sec[BODY..SECTOR]);
-        }
-    }
-
-    let default_out = {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "fmp12".into());
-        let mut p = path.to_path_buf();
-        p.set_file_name(format!("{stem}_DECRYPTED.{ext}"));
-        p
-    };
-    let target = new_path(out.unwrap_or(&default_out));
+    let out_buf = decrypt_to_buf(&data, &key);
+    let target = new_path(out.unwrap_or(&default_out_path(path)));
     fs::write(&target, &out_buf)?;
     Ok((target, key))
+}
+
+pub fn decrypt_file_with_key(
+    path: &Path,
+    key: &[u8; 32],
+    out: Option<&Path>,
+    verify: bool,
+) -> anyhow::Result<PathBuf> {
+    let data = fs::read(path)?;
+    if !is_encrypted(&data) {
+        anyhow::bail!("not an EAR file (magic is not HBAMe): {}", path.display());
+    }
+    if data.len() % SECTOR != 0 {
+        anyhow::bail!("file size is not a multiple of {SECTOR}");
+    }
+    if verify && !looks_right(&data, key) {
+        return Err(WrongPassword(
+            path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+        )
+        .into());
+    }
+
+    let out_buf = decrypt_to_buf(&data, key);
+    let target = new_path(out.unwrap_or(&default_out_path(path)));
+    fs::write(&target, &out_buf)?;
+    Ok(target)
 }

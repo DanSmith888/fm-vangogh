@@ -37,38 +37,30 @@ ones fall back to the CPU.
 
 ## Benchmark and where we stand
 
-Both backends are validated: Vulkan on an RTX 2080 SUPER, Metal on an Apple M3 Max.
-18000 iterations, dkLen=32 (2 blocks).
+Measured on an RTX 2080 SUPER (Vulkan), 18000 iterations, dkLen=32 (2 blocks):
 
-| Machine | Backend | GPU | CPU |
-|---|---|---|---|
-| RTX 2080 SUPER (desktop) | Vulkan | ~110,000/s | ~6,100/s (24 threads) |
-| Apple M3 Max (laptop) | Metal | ~62,000/s | ~3,300/s (16 threads) |
+- GPU: ~110,000 candidates/sec steady state (1,000,000-candidate mask in ~9s).
+- CPU: ~6,100 candidates/sec (24 threads). GPU is ~18x the CPU.
 
-1,000,000-candidate mask: ~9s on the 2080, ~16s on the M3 Max. Small runs show a
-lower rate because GPU init and the first batch are fixed overhead; the rate climbs
-to steady state on larger runs.
+Small runs show a lower rate (a few tens of thousands/sec) because GPU init and the
+first batch are fixed overhead; the rate climbs to steady state on larger runs.
 
-Kernel: the SHA1 transform is fully unrolled with register-resident word variables
-(no dynamic array indexing, no per-round branches), generated into
-shaders/pbkdf2.wgsl, and the HMAC ipad/opad states are precomputed once per candidate.
-The unroll alone took the 2080 from ~20,800 to ~110,000/sec (~5.3x).
+The SHA1 kernel is fully unrolled with register-resident word variables (no dynamic
+array indexing, no per-round branches), generated into shaders/pbkdf2.wgsl. Before
+that unroll the kernel did ~20,800/sec; the unroll gave ~5.3x.
 
-### Versus hashcat
+Reference: hashcat `-m 12000` (PBKDF2-HMAC-SHA1) benchmarks at 1000 iterations, 1
+block. The 2080 SUPER does ~5,164,900 H/s there. Our workload is 2 blocks x 18000
+iters = 36x the benchmark work, so a hashcat-tuned kernel would expect
+~5,164,900 / 36 ~= 143,000 candidates/sec. At ~110,000/sec we are at ~77% of that,
+which is strong for a portable compute shader (naive kernels usually land at 5-20%).
+We precompute the HMAC ipad/opad states per candidate and fully unroll SHA1. The
+remaining gap to hashcat is toolchain (naga/SPIR-V vs hand-tuned per-vendor OpenCL,
+no funnel-shift intrinsic) and occupancy tuning.
 
-hashcat `-m 12000` (PBKDF2-HMAC-SHA1) benchmarks at 1000 iterations, 1 block. Our work
-is 2 blocks x 18000 = 36x that, so divide a hashcat H/s figure by 36 to compare:
+Scaled expectations for Apple Silicon (hashcat-tuned, same 36x scaling):
+M1 Ultra ~68,000/sec, M3 Pro ~33,000/sec. Our portable kernel would run at roughly
+the same fraction of those, pending a real run on the Mac.
 
-- RTX 2080 SUPER: hashcat ~5,164,900 H/s -> ~143,000/s expected. At ~110,000/s we are
-  ~77% of a hand-tuned kernel (naive portable kernels usually land at 5-20%). We
-  precompute the HMAC ipad/opad states and fully unroll SHA1; the remaining gap is
-  toolchain (naga -> SPIR-V/MSL vs hand-tuned per-vendor OpenCL, no funnel-shift
-  intrinsic) and occupancy tuning.
-- Apple scaled estimates: M1 Ultra ~68,000/s, M3 Pro ~33,000/s. The M3 Max sits between
-  those in GPU cores, so ~62,000/s is near its realistic ceiling for this workload, not
-  leaving much on the table. To check the Metal headroom directly, run `hashcat -b -m
-  12000` on the Mac and divide by 36; if it lands near ~62,000/s our kernel is doing as
-  well as a tuned one.
-
-Sources: hashcat benchmark gists (epixoip, Chick3nman) and hashcat.net forum threads on
-mode 12000 iteration semantics.
+Sources: hashcat benchmark gists (epixoip, Chick3nman) and hashcat.net forum threads
+on mode 12000 iteration semantics.
